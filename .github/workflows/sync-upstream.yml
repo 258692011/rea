@@ -1,0 +1,63 @@
+name: Sync upstream
+
+# 每小时把 morluto/rea 的上游同步到本 fork
+on:
+  schedule:
+    - cron: "0 * * * *"
+  workflow_dispatch: {}
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync-upstream
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    if: github.repository == '258692011/rea'
+    steps:
+      - name: Checkout fork (full history)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          # 带 workflow 权限的令牌，否则同步改动到 .github/workflows 会被拒
+          token: ${{ secrets.SYNC_TOKEN }}
+
+      - name: Configure git
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+      - name: Fetch upstream
+        run: |
+          git remote add upstream https://github.com/morluto/rea.git 2>/dev/null || true
+          git fetch upstream --prune --tags --force
+
+      - name: Sync default branch (merge, keep this workflow)
+        run: |
+          D="${{ github.event.repository.default_branch }}"
+          git checkout "$D"
+          if git merge --no-edit "upstream/$D"; then
+            git push origin "$D"
+          else
+            echo "::error::merge conflict on $D"
+            git merge --abort || true
+            exit 1
+          fi
+
+      - name: Sync other branches (fast-forward only, never force)
+        run: |
+          D="${{ github.event.repository.default_branch }}"
+          for b in $(git for-each-ref --format='%(refname:strip=3)' refs/remotes/upstream); do
+            if [ "$b" = "HEAD" ] || [ "$b" = "$D" ]; then continue; fi
+            if git push origin "refs/remotes/upstream/$b:refs/heads/$b"; then
+              :
+            else
+              echo "::notice::分支 $b 非快进，已跳过（保留本地）"
+            fi
+          done
+
+      - name: Sync tags
+        run: git push --force origin --tags || true
